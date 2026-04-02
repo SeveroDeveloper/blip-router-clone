@@ -1,0 +1,30 @@
+{
+  "source": {
+    "shortName": "mybrandrouterwabeta",
+    "contract": "my-contract",
+    "key": "Key <base64-encoded-key>",
+    "brandId": "mybrand",
+    "brand": "My Brand",
+    "tier": "enterprise"
+  },
+  "target": {
+    "brandId": "mybrand",
+    "brand": "My Brand",
+    "fullName": "My Brand Router WA PRD",
+    "shortName": "mybrandrouterwaprd",
+    "tenant": "my-contract",
+    "imageUrl": "https://blipmediastore.blob.core.windows.net/permanent/Media_4_xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+    "shouldBuildUsingBuilder": true,
+    "channel": "WA",
+    "env": "PRD"
+  },
+  "nameReplacements": [
+    {
+      "from": "beta",
+      "to": "prd",
+      "scope": "shortName"
+    }
+  ],
+  "portalToken": "<your-blip-portal-JWT-token>",
+  "concurrency": 5
+}
