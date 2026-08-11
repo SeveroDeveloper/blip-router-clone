@@ -1141,6 +1141,17 @@ function saveReport() {
       }
     }
 
+    // If step 4 was skipped/resumed-past, skillsMapping is never populated even
+    // though later steps (6-9) still processed the skills via getSkillMapping().
+    // Fall back to the disk-derived mapping so the summary reflects reality.
+    if (!tReport.skillsMapping.length) {
+      try {
+        tReport.skillsMapping = getSkillMapping(target);
+      } catch {
+        /* skills/ dir not available yet — leave as-is */
+      }
+    }
+
     if (targetFailed) {
       console.log(
         `\n  ⚠ Target "${target.shortName}" did not complete. Moving on.`,
