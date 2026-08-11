@@ -1,6 +1,8 @@
 # Router Clone Script
 
-Clones a Blip router, resources and all its child skills (flows, configs, global actions) from a source to a target.
+Clones a Blip router, resources and all its child skills (flows, configs, global actions) from **one source** to **one or many targets**.
+
+You can also **restrict the clone** to a named list of skills and/or resources, instead of always deploying everything.
 
 ## Prerequisites
 
@@ -36,19 +38,56 @@ cp config.example.json config.json
 | **source.brandId** | Brand identifier used in skill shortNames (e.g. `pgtplan`) |
 | **source.brand** | Human-readable brand name |
 | **source.tier** | Blip tier: `standard`, `business`, or `enterprise` |
-| **target.brandId** | Target brand identifier for shortName derivation |
-| **target.brand** | Target human-readable brand name |
-| **target.fullName** | Display name for the target router in Blip portal |
-| **target.shortName** | Target router shortName |
-| **target.tenant** | Target contract/tenant |
-| **target.imageUrl** | Avatar URL for the target router |
-| **target.shouldBuildUsingBuilder** | Usually `true` |
-| **target.channel** | Channel label (e.g. `WA`, `BC`) used in skill fullName derivation |
-| **target.env** | Environment label (e.g. `PRD`, `HMG`, `BETA`) used in skill fullName derivation |
-| **nameReplacements** | Array of `{ from, to, scope }` rules applied when deriving target skill shortNames |
+| **targets** | Array of target objects (see below). One source is deployed to each in turn. |
+| **target** | *(legacy)* A single target object. Still supported — treated as `targets: [target]`. Use `targets` for new configs. |
+| **targets[].brandId** | Target brand identifier for shortName derivation |
+| **targets[].brand** | Target human-readable brand name |
+| **targets[].fullName** | Display name for the target router in Blip portal |
+| **targets[].shortName** | Target router shortName |
+| **targets[].tenant** | Target contract/tenant |
+| **targets[].imageUrl** | Avatar URL for the target router |
+| **targets[].shouldBuildUsingBuilder** | Usually `true` |
+| **targets[].channel** | Channel label (e.g. `WA`, `BC`) used in skill fullName derivation |
+| **targets[].env** | Environment label (e.g. `PRD`, `HMG`, `BETA`) used in skill fullName derivation |
+| **targets[].nameReplacements** | *(optional)* Per-target `{ from, to, scope }` rules. Overrides the top-level `nameReplacements` for this target — handy when targets differ by env (e.g. one maps `beta→hmg`, another `beta→prd`). |
+| **nameReplacements** | Array of `{ from, to, scope }` rules applied when deriving target skill shortNames (default for every target that doesn't define its own) |
+| **skills** | *(optional)* Allow-list of **source** skill shortNames to clone/deploy. Empty or omitted = **all** skills. |
+| **resources** | *(optional)* Allow-list of resource names/ids to clone/deploy. Empty or omitted = **all** resources. |
 | **portalToken** | Your Blip portal JWT token (get it from browser devtools after logging in) |
 | **concurrency** | Max parallel requests for resource download (default: `5`) |
 | **skillKeys** | *(optional)* Object mapping `shortName -> accessKey` for skills whose keys can't be resolved via BotFactory API |
+
+### Multiple targets
+
+Provide a `targets` array to deploy the same source to N routers in a single run:
+
+```json
+{
+  "source": { "shortName": "mybrandrouterwabeta", "brandId": "mybrand", "tier": "enterprise", "...": "..." },
+  "targets": [
+    { "shortName": "mybrandrouterwahmg", "env": "HMG", "nameReplacements": [{ "from": "beta", "to": "hmg", "scope": "shortName" }], "...": "..." },
+    { "shortName": "mybrandrouterwaprd", "env": "PRD", "nameReplacements": [{ "from": "beta", "to": "prd", "scope": "shortName" }], "...": "..." }
+  ]
+}
+```
+
+The source is downloaded **once** (steps 1–2), then steps 3–9 run for each target. If one target fails, the script records the error, skips that target's remaining steps, and continues with the next target. The process exits non-zero if any target failed.
+
+### Selective clone/deploy (skills & resources)
+
+By default the script deploys **all** child skills and **all** resources. To limit it, name what you want:
+
+```json
+{
+  "skills": ["mybrandmainmenuwabeta", "mybrandcsatwabeta"],
+  "resources": ["WelcomeMessage", "MenuOptions"]
+}
+```
+
+- `skills` filters by **source** skill shortName. Only those skills are downloaded (step 1) and deployed (steps 4, 6–9).
+- `resources` filters by resource name/id. Only those are downloaded (step 2) and uploaded (step 5).
+- The filters are also applied when **resuming** (`--from`), so even if `skills/` or `resources.json` on disk contain more, only the listed items are deployed.
+- Names in a filter that aren't found on the source are reported as a warning (nothing fails).
 
 ## How skill names are derived
 
@@ -56,7 +95,7 @@ cp config.example.json config.json
 
 1. Takes the source skill's shortName
 2. Replaces `source.brandId` with `target.brandId`
-3. Applies each `nameReplacements` rule where `scope === "shortName"`
+3. Applies each `nameReplacements` rule where `scope === "shortName"` (the target's own `nameReplacements` if it defines them, otherwise the top-level list)
 
 Example with source skill `pgtplancascadewabeta`:
 ```
@@ -154,7 +193,7 @@ node clone.js config.json --from 9
 |---|---|
 | `skills/` | Downloaded skill data (flow.json, configs.json, global_actions.json per skill) |
 | `resources.json` | Downloaded resources |
-| `report.json` | Execution report with step statuses, skill mapping, and any errors |
+| `report.json` | Execution report: `download` (source steps 1–2) plus a `targets[]` entry per target with its own step statuses, skill mapping and errors |
 | `debug_router_settings.json` | *(only on step 1 failure)* Full router settings dump for debugging |
 
 ## Common scenarios

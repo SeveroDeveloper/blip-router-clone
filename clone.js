@@ -87,11 +87,45 @@ try {
 const {
   source,
   target,
+  targets,
   nameReplacements = [],
   portalToken,
   skillKeys = {},
   concurrency = 5,
+  skills: skillFilter = [],
+  resources: resourceFilter = [],
 } = config;
+
+// ─── Target normalization ─────────────────────────────────────────────────────
+// Supports both a single "target" object and a "targets" array. One source can
+// be cloned/deployed to N targets in a single run.
+const targetList =
+  Array.isArray(targets) && targets.length
+    ? targets
+    : target
+      ? [target]
+      : [];
+
+if (!targetList.length) {
+  console.error(
+    'Config must define a "target" object or a non-empty "targets" array.',
+  );
+  process.exit(1);
+}
+
+// ─── Selective clone/deploy filters ─────────────────────────────────────────────
+// "skills" and "resources" are optional allow-lists of source identifiers.
+// An empty (or omitted) list means "everything".
+const skillFilterSet = new Set(skillFilter);
+const resourceFilterSet = new Set(resourceFilter);
+
+function isSkillIncluded(shortName) {
+  return skillFilterSet.size === 0 || skillFilterSet.has(shortName);
+}
+
+function isResourceIncluded(id) {
+  return resourceFilterSet.size === 0 || resourceFilterSet.has(id);
+}
 
 // ─── Report tracker ───────────────────────────────────────────────────────────
 
@@ -102,20 +136,35 @@ const report = {
     brandId: source.brandId,
     brand: source.brand,
   },
-  target: {
-    shortName: target.shortName,
-    brandId: target.brandId,
-    brand: target.brand,
-    fullName: target.fullName,
+  filters: {
+    skills: [...skillFilterSet],
+    resources: [...resourceFilterSet],
   },
-  skillsMapping: [],
-  resourceCount: 0,
-  steps: {},
+  download: {
+    skillsDownloaded: 0,
+    resourceCount: 0,
+    steps: {},
+  },
+  targets: [],
   errors: [],
 };
 
-function markStep(step, status, detail) {
-  report.steps[`step${step}`] = { status, detail };
+function makeTargetReport(t) {
+  return {
+    shortName: t.shortName,
+    brandId: t.brandId,
+    brand: t.brand,
+    fullName: t.fullName,
+    skillsMapping: [],
+    resourceCount: 0,
+    steps: {},
+    errors: [],
+  };
+}
+
+/** Record a step outcome onto a report scope (report.download or a target report) */
+function markStep(scope, step, status, detail) {
+  scope.steps[`step${step}`] = { status, detail };
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -155,9 +204,14 @@ function confirm(question) {
 // ─── Naming helpers ───────────────────────────────────────────────────────────
 
 /** Derive target shortName from a source skill shortName */
-function deriveShortName(sourceShortName) {
+function deriveShortName(target, sourceShortName) {
   let name = sourceShortName.replace(source.brandId, target.brandId);
-  for (const r of nameReplacements) {
+  // A target may define its own nameReplacements (e.g. one target maps the
+  // source env to "hmg", another to "prd"). Fall back to the global list.
+  const rules = Array.isArray(target.nameReplacements)
+    ? target.nameReplacements
+    : nameReplacements;
+  for (const r of rules) {
     if (r.scope === "shortName") name = name.replace(r.from, r.to);
   }
   return name;
@@ -168,7 +222,7 @@ function deriveShortName(sourceShortName) {
  * Format: "{target.brand} {service split by caps} {target.channel} {target.env}"
  * e.g. "MainMenu" → "Target Main Menu WA BETA"
  */
-function deriveSkillFullName(sourceShortName) {
+function deriveSkillFullName(target, sourceShortName) {
   const configsPath = path.join(SKILLS_DIR, sourceShortName, "configs.json");
   const configs = JSON.parse(fs.readFileSync(configsPath, "utf8"));
   const service = configs.service || sourceShortName;
@@ -311,9 +365,15 @@ async function step1_downloadSkills() {
   }
 
   console.log(`Found ${children.length} child skill(s).`);
+  if (skillFilterSet.size) {
+    console.log(`Skills filter active: ${[...skillFilterSet].join(", ")}`);
+  }
 
   // 1b. For each child, resolve auth key and fetch flow, configs, global actions
   fs.mkdirSync(SKILLS_DIR, { recursive: true });
+
+  let downloaded = 0;
+  const seenSkills = new Set();
 
   for (const child of children) {
     // child might have an "Identity" or "shortName" property
@@ -324,6 +384,13 @@ async function step1_downloadSkills() {
       typeof skillIdentity === "string"
         ? skillIdentity.replace(/@msging\.net$/, "")
         : String(skillIdentity);
+
+    seenSkills.add(skillShortName);
+
+    if (!isSkillIncluded(skillShortName)) {
+      console.log(`\n  ⤳ Skipping ${skillShortName} (not in skills filter)`);
+      continue;
+    }
 
     console.log(`\n  → Skill: ${skillShortName}`);
 
@@ -379,11 +446,23 @@ async function step1_downloadSkills() {
     );
 
     console.log(`    ✓ Saved to ${skillDir}/`);
+    downloaded++;
     await delay(200);
   }
 
-  console.log(`\nStep 1 complete. ${children.length} skill(s) downloaded.`);
-  markStep(1, "success", `${children.length} skills downloaded`);
+  // Warn about filter entries that didn't match any router child
+  if (skillFilterSet.size) {
+    const missing = [...skillFilterSet].filter((s) => !seenSkills.has(s));
+    if (missing.length) {
+      console.warn(
+        `\n  WARNING: skills filter names not found among router children: ${missing.join(", ")}`,
+      );
+    }
+  }
+
+  console.log(`\nStep 1 complete. ${downloaded} skill(s) downloaded.`);
+  report.download.skillsDownloaded = downloaded;
+  markStep(report.download, 1, "success", `${downloaded} skills downloaded`);
 }
 
 // ─── Step 2: Download resources ──────────────────────────────────────────────
@@ -401,8 +480,21 @@ async function step2_downloadResources() {
     uri: "/resources",
   });
 
-  const ids = (listRes.resource && listRes.resource.items) || [];
-  console.log(`Found ${ids.length} resource(s).`);
+  const allIds = (listRes.resource && listRes.resource.items) || [];
+  const ids = allIds.filter(isResourceIncluded);
+  if (resourceFilterSet.size) {
+    console.log(
+      `Found ${allIds.length} resource(s); ${ids.length} match the resources filter.`,
+    );
+    const missing = [...resourceFilterSet].filter((r) => !allIds.includes(r));
+    if (missing.length) {
+      console.warn(
+        `  WARNING: resources filter names not found on source router: ${missing.join(", ")}`,
+      );
+    }
+  } else {
+    console.log(`Found ${ids.length} resource(s).`);
+  }
 
   // Fetch each resource with concurrency
   const limit = pLimit(concurrency);
@@ -434,13 +526,13 @@ async function step2_downloadResources() {
   console.log(
     `\nStep 2 complete. ${resources.length} resource(s) saved to ${RESOURCES_FILE}.`,
   );
-  report.resourceCount = resources.length;
-  markStep(2, "success", `${resources.length} resources downloaded`);
+  report.download.resourceCount = resources.length;
+  markStep(report.download, 2, "success", `${resources.length} resources downloaded`);
 }
 
 // ─── Step 3: Create router ───────────────────────────────────────────────────
 
-async function step3_createRouter() {
+async function step3_createRouter(target, tReport) {
   console.log("\n══════════════════════════════════════════════════════");
   console.log("  STEP 3 — Create Router");
   console.log("══════════════════════════════════════════════════════\n");
@@ -461,7 +553,7 @@ async function step3_createRouter() {
       timeout: 30000,
     });
     console.log(`Router created: ${res.status}`);
-    markStep(3, "success", `Router "${target.shortName}" created`);
+    markStep(tReport, 3, "success", `Router "${target.shortName}" created`);
   } catch (err) {
     // 409 or 405 = already exists, treat as success
     const status = err.response && err.response.status;
@@ -469,7 +561,7 @@ async function step3_createRouter() {
       console.log(
         `WARNING: Router already exists (HTTP ${status}). Continuing.`,
       );
-      markStep(3, "success", `Router already existed (${status})`);
+      markStep(tReport, 3, "success", `Router already existed (${status})`);
     } else {
       throw err;
     }
@@ -478,7 +570,7 @@ async function step3_createRouter() {
 
 // ─── Step 4: Create skills ───────────────────────────────────────────────────
 
-async function step4_createSkills() {
+async function step4_createSkills(target, tReport) {
   console.log("\n══════════════════════════════════════════════════════");
   console.log("  STEP 4 — Create Skills");
   console.log("══════════════════════════════════════════════════════\n");
@@ -489,8 +581,8 @@ async function step4_createSkills() {
 
   // Build target skill bodies
   const skillBodies = sourceSkillNames.map((srcName) => {
-    const targetShortName = deriveShortName(srcName);
-    const targetFullName = deriveSkillFullName(srcName);
+    const targetShortName = deriveShortName(target, srcName);
+    const targetFullName = deriveSkillFullName(target, srcName);
 
     return {
       source: srcName,
@@ -555,14 +647,14 @@ async function step4_createSkills() {
     await delay(500);
   }
 
-  report.skillsMapping = mapping;
+  tReport.skillsMapping = mapping;
   console.log(`\nStep 4 complete. ${mapping.length} skill(s) processed.`);
-  markStep(4, "success", `${mapping.length} skills created`);
+  markStep(tReport, 4, "success", `${mapping.length} skills created`);
 }
 
 // ─── Step 5: Upload resources ────────────────────────────────────────────────
 
-async function step5_uploadResources() {
+async function step5_uploadResources(target, tReport) {
   console.log("\n══════════════════════════════════════════════════════");
   console.log("  STEP 5 — Upload Resources");
   console.log("══════════════════════════════════════════════════════\n");
@@ -575,9 +667,13 @@ async function step5_uploadResources() {
     throw new Error(`Cannot read ${RESOURCES_FILE}. Run from step 2 first.`);
   }
 
+  // Honor the resources filter even when resuming from a full download on disk
+  resources = resources.filter((r) => isResourceIncluded(r.id));
+  tReport.resourceCount = resources.length;
+
   if (!resources.length) {
     console.log("No resources to upload. Skipping.");
-    markStep(5, "success", "No resources");
+    markStep(tReport, 5, "success", "No resources");
     return;
   }
 
@@ -613,17 +709,17 @@ async function step5_uploadResources() {
   }
 
   console.log(`\nStep 5 complete. ${resources.length} resource(s) uploaded.`);
-  markStep(5, "success", `${resources.length} resources uploaded`);
+  markStep(tReport, 5, "success", `${resources.length} resources uploaded`);
 }
 
 // ─── Step 6: Upload flows ────────────────────────────────────────────────────
 
-async function step6_uploadFlows() {
+async function step6_uploadFlows(target, tReport) {
   console.log("\n══════════════════════════════════════════════════════");
   console.log("  STEP 6 — Upload Flows");
   console.log("══════════════════════════════════════════════════════\n");
 
-  const mapping = getSkillMapping();
+  const mapping = getSkillMapping(target);
 
   for (const { source: srcName, target: tgtName } of mapping) {
     console.log(`  → ${srcName} → ${tgtName}`);
@@ -652,17 +748,17 @@ async function step6_uploadFlows() {
   }
 
   console.log(`\nStep 6 complete.`);
-  markStep(6, "success", `${mapping.length} flows uploaded`);
+  markStep(tReport, 6, "success", `${mapping.length} flows uploaded`);
 }
 
 // ─── Step 7: Upload configs ──────────────────────────────────────────────────
 
-async function step7_uploadConfigs() {
+async function step7_uploadConfigs(target, tReport) {
   console.log("\n══════════════════════════════════════════════════════");
   console.log("  STEP 7 — Upload Configs");
   console.log("══════════════════════════════════════════════════════\n");
 
-  const mapping = getSkillMapping();
+  const mapping = getSkillMapping(target);
 
   for (const { source: srcName, target: tgtName } of mapping) {
     console.log(`  → ${srcName} → ${tgtName}`);
@@ -707,17 +803,17 @@ async function step7_uploadConfigs() {
   }
 
   console.log(`\nStep 7 complete.`);
-  markStep(7, "success", `${mapping.length} configs uploaded`);
+  markStep(tReport, 7, "success", `${mapping.length} configs uploaded`);
 }
 
 // ─── Step 8: Upload global actions ───────────────────────────────────────────
 
-async function step8_uploadGlobalActions() {
+async function step8_uploadGlobalActions(target, tReport) {
   console.log("\n══════════════════════════════════════════════════════");
   console.log("  STEP 8 — Upload Global Actions");
   console.log("══════════════════════════════════════════════════════\n");
 
-  const mapping = getSkillMapping();
+  const mapping = getSkillMapping(target);
 
   for (const { source: srcName, target: tgtName } of mapping) {
     console.log(`  → ${srcName} → ${tgtName}`);
@@ -757,17 +853,17 @@ async function step8_uploadGlobalActions() {
   }
 
   console.log(`\nStep 8 complete.`);
-  markStep(8, "success", `${mapping.length} global actions uploaded`);
+  markStep(tReport, 8, "success", `${mapping.length} global actions uploaded`);
 }
 
 // ─── Step 9: Publish skills ──────────────────────────────────────────────────
 
-async function step9_publishSkills() {
+async function step9_publishSkills(target, tReport) {
   console.log("\n══════════════════════════════════════════════════════");
   console.log("  STEP 9 — Publish Skills");
   console.log("══════════════════════════════════════════════════════\n");
 
-  const mapping = getSkillMapping();
+  const mapping = getSkillMapping(target);
   const tierBuilderUri =
     TIER_BUILDER_URI[source.tier] || "enterprise.builder.hosting";
 
@@ -899,7 +995,7 @@ async function step9_publishSkills() {
   }
 
   console.log(`\nStep 9 complete.`);
-  markStep(9, "success", `${mapping.length} skills published`);
+  markStep(tReport, 9, "success", `${mapping.length} skills published`);
 }
 
 // ─── Utility: get source skill names from disk ───────────────────────────────
@@ -912,23 +1008,30 @@ function getSourceSkillNames() {
   }
   return fs
     .readdirSync(SKILLS_DIR)
-    .filter((d) => fs.statSync(path.join(SKILLS_DIR, d)).isDirectory());
+    .filter((d) => fs.statSync(path.join(SKILLS_DIR, d)).isDirectory())
+    // Honor the skills filter even when resuming against a fuller skills/ dir
+    .filter((d) => isSkillIncluded(d));
 }
 
-/** Build skill mapping from source skill names on disk */
-function getSkillMapping() {
+/** Build skill mapping from source skill names on disk for a given target */
+function getSkillMapping(target) {
   const sourceSkillNames = getSourceSkillNames();
   return sourceSkillNames.map((srcName) => ({
     source: srcName,
-    target: deriveShortName(srcName),
+    target: deriveShortName(target, srcName),
   }));
 }
 
 // ─── Main execution ──────────────────────────────────────────────────────────
 
-const steps = [
+// Steps 1-2 read from the source and run once per invocation.
+const sourceSteps = [
   { num: 1, fn: step1_downloadSkills },
   { num: 2, fn: step2_downloadResources },
+];
+
+// Steps 3-9 write to a target and run once per target.
+const targetSteps = [
   { num: 3, fn: step3_createRouter },
   { num: 4, fn: step4_createSkills },
   { num: 5, fn: step5_uploadResources },
@@ -938,54 +1041,130 @@ const steps = [
   { num: 9, fn: step9_publishSkills },
 ];
 
+function formatError(err) {
+  return err.response
+    ? `HTTP ${err.response.status}: ${JSON.stringify(err.response.data)}`
+    : err.message || JSON.stringify(err);
+}
+
+function saveReport() {
+  fs.writeFileSync(REPORT_FILE, JSON.stringify(report, null, 2));
+}
+
 (async () => {
   console.log("╔════════════════════════════════════════════════════════╗");
   console.log("║           Router Clone Script by Amanda Severo         ║");
   console.log("╚════════════════════════════════════════════════════════╝");
   console.log(`\n  Source: ${source.shortName} (${source.brand})`);
-  console.log(`  Target: ${target.shortName} (${target.brand})`);
+  console.log(
+    `  Targets (${targetList.length}): ${targetList
+      .map((t) => `${t.shortName} (${t.brand})`)
+      .join(", ")}`,
+  );
+  if (skillFilterSet.size)
+    console.log(`  Skills filter: ${[...skillFilterSet].join(", ")}`);
+  if (resourceFilterSet.size)
+    console.log(`  Resources filter: ${[...resourceFilterSet].join(", ")}`);
   console.log(`  Starting from step: ${startFrom}`);
   if (skipSteps.size)
     console.log(`  Skipping steps: ${[...skipSteps].join(", ")}`);
   console.log(`  Config: ${configPath}\n`);
 
-  // Mark skipped steps
-  for (let i = 1; i < startFrom; i++) {
-    markStep(i, "skipped", "Resumed from later step");
-  }
-
-  for (const { num, fn } of steps) {
-    if (num < startFrom) continue;
+  // ─── Source steps (run once) ───────────────────────────────────────────────
+  for (const { num, fn } of sourceSteps) {
+    if (num < startFrom) {
+      markStep(report.download, num, "skipped", "Resumed from later step");
+      continue;
+    }
     if (skipSteps.has(num)) {
       console.log(`\n  ⤳ Step ${num} SKIPPED (--skip)`);
-      markStep(num, "skipped", "Skipped via --skip flag");
+      markStep(report.download, num, "skipped", "Skipped via --skip flag");
       continue;
     }
 
     try {
       await fn();
     } catch (err) {
-      const msg = err.response
-        ? `HTTP ${err.response.status}: ${JSON.stringify(err.response.data)}`
-        : err.message || JSON.stringify(err);
+      const msg = formatError(err);
       console.error(`\n✗ Step ${num} FAILED: ${msg}`);
-      markStep(num, "failed", msg);
-      report.errors.push({ step: num, error: msg });
-
-      // Write partial report before exiting
-      fs.writeFileSync(REPORT_FILE, JSON.stringify(report, null, 2));
+      markStep(report.download, num, "failed", msg);
+      report.errors.push({ scope: "source", step: num, error: msg });
+      saveReport();
       console.log(`\nPartial report saved to ${REPORT_FILE}`);
+      // Source steps are shared prerequisites — cannot continue to targets.
       process.exit(1);
     }
   }
 
+  // ─── Target steps (run once per target) ────────────────────────────────────
+  for (const target of targetList) {
+    const tReport = makeTargetReport(target);
+    report.targets.push(tReport);
+
+    console.log("\n┌────────────────────────────────────────────────────────┐");
+    console.log(`│  TARGET: ${target.shortName} (${target.brand})`);
+    console.log("└────────────────────────────────────────────────────────┘");
+
+    let targetFailed = false;
+
+    for (const { num, fn } of targetSteps) {
+      if (num < startFrom) {
+        markStep(tReport, num, "skipped", "Resumed from later step");
+        continue;
+      }
+      if (skipSteps.has(num)) {
+        console.log(`\n  ⤳ Step ${num} SKIPPED (--skip)`);
+        markStep(tReport, num, "skipped", "Skipped via --skip flag");
+        continue;
+      }
+
+      try {
+        await fn(target, tReport);
+      } catch (err) {
+        const msg = formatError(err);
+        console.error(
+          `\n✗ [${target.shortName}] Step ${num} FAILED: ${msg}`,
+        );
+        markStep(tReport, num, "failed", msg);
+        tReport.errors.push({ step: num, error: msg });
+        report.errors.push({
+          scope: "target",
+          target: target.shortName,
+          step: num,
+          error: msg,
+        });
+        saveReport();
+        console.log(`\nPartial report saved to ${REPORT_FILE}`);
+        // Skip this target's remaining steps, but keep going with other targets.
+        targetFailed = true;
+        break;
+      }
+    }
+
+    if (targetFailed) {
+      console.log(
+        `\n  ⚠ Target "${target.shortName}" did not complete. Moving on.`,
+      );
+    }
+  }
+
   // ─── Summary report ──────────────────────────────────────────────────────
-  fs.writeFileSync(REPORT_FILE, JSON.stringify(report, null, 2));
+  saveReport();
   console.log("\n╔════════════════════════════════════════════════════════╗");
   console.log("║            Clone Complete                              ║");
   console.log("╚════════════════════════════════════════════════════════╝");
   console.log(`\n  Report saved to ${REPORT_FILE}`);
-  console.log(`  Skills: ${report.skillsMapping.length}`);
-  console.log(`  Resources: ${report.resourceCount}`);
-  console.log(`  All steps: OK\n`);
+  console.log(
+    `  Downloaded: ${report.download.skillsDownloaded} skill(s), ${report.download.resourceCount} resource(s)`,
+  );
+  for (const t of report.targets) {
+    const status = t.errors.length ? `FAILED (${t.errors.length} error(s))` : "OK";
+    console.log(
+      `  • ${t.shortName}: ${t.skillsMapping.length} skill(s), ${t.resourceCount} resource(s) — ${status}`,
+    );
+  }
+  console.log("");
+
+  // Non-zero exit if any target failed, so CI/automation notices.
+  if (report.errors.length) process.exit(1);
 })();

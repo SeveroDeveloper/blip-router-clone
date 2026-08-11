@@ -7,17 +7,32 @@
     "brand": "My Brand",
     "tier": "enterprise"
   },
-  "target": {
-    "brandId": "mybrand",
-    "brand": "My Brand",
-    "fullName": "My Brand Router WA PRD",
-    "shortName": "mybrandrouterwaprd",
-    "tenant": "my-contract",
-    "imageUrl": "https://blipmediastore.blob.core.windows.net/permanent/Media_4_xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-    "shouldBuildUsingBuilder": true,
-    "channel": "WA",
-    "env": "PRD"
-  },
+  "targets": [
+    {
+      "brandId": "mybrand",
+      "brand": "My Brand",
+      "fullName": "My Brand Router WA HMG",
+      "shortName": "mybrandrouterwahmg",
+      "tenant": "my-contract",
+      "imageUrl": "https://blipmediastore.blob.core.windows.net/permanent/Media_4_xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+      "shouldBuildUsingBuilder": true,
+      "channel": "WA",
+      "env": "HMG",
+      "nameReplacements": [{ "from": "beta", "to": "hmg", "scope": "shortName" }]
+    },
+    {
+      "brandId": "mybrand",
+      "brand": "My Brand",
+      "fullName": "My Brand Router WA PRD",
+      "shortName": "mybrandrouterwaprd",
+      "tenant": "my-contract",
+      "imageUrl": "https://blipmediastore.blob.core.windows.net/permanent/Media_4_xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+      "shouldBuildUsingBuilder": true,
+      "channel": "WA",
+      "env": "PRD",
+      "nameReplacements": [{ "from": "beta", "to": "prd", "scope": "shortName" }]
+    }
+  ],
   "nameReplacements": [
     {
       "from": "beta",
@@ -25,6 +40,8 @@
       "scope": "shortName"
     }
   ],
+  "skills": [],
+  "resources": [],
   "portalToken": "<your-blip-portal-JWT-token>",
   "concurrency": 5
 }
