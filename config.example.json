@@ -43,5 +43,7 @@
   "skills": [],
   "resources": [],
   "portalToken": "<your-blip-portal-JWT-token>",
-  "concurrency": 5
+  "concurrency": 5,
+  "cardId": "",
+  "commitMessage": ""
 }

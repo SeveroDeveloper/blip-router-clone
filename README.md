@@ -56,6 +56,28 @@ cp config.example.json config.json
 | **portalToken** | Your Blip portal JWT token (get it from browser devtools after logging in) |
 | **concurrency** | Max parallel requests for resource download (default: `5`) |
 | **skillKeys** | *(optional)* Object mapping `shortName -> accessKey` for skills whose keys can't be resolved via BotFactory API |
+| **cardId** | *(optional)* Task/card id. Prefixes the publication title: `[1064868] Deployed by automation` |
+| **commitMessage** | *(optional)* Commit message. Appended to the publication description as `[Commit] <value>` |
+
+### Publication message
+
+Step 9 writes a publication entry that shows up in Blip's portal history. Its
+title and description are built from the optional `cardId` and `commitMessage`
+config fields:
+
+```json
+{ "cardId": 1064868, "commitMessage": "ADD options messages, new exceptions and studio" }
+```
+
+produces:
+
+```
+title:       [1064868] Deployed by automation
+description: [flow, globals and configs] from jeepplanaiagenthandlerwahmg [Commit] ADD options messages, new exceptions and studio
+```
+
+Either field you omit is left out. With neither set the message stays as
+before: `Deployed by automation` / `[flow, globals and configs] from <source>`.
 
 ### Multiple targets
 

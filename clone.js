@@ -94,6 +94,8 @@ const {
   concurrency = 5,
   skills: skillFilter = [],
   resources: resourceFilter = [],
+  cardId,
+  commitMessage,
 } = config;
 
 // ─── Target normalization ─────────────────────────────────────────────────────
@@ -232,6 +234,24 @@ function deriveSkillFullName(target, sourceShortName) {
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2") // "AIAgent" → "AI Agent"
     .replace(/([a-z])([A-Z])/g, "$1 $2"); // "mainMenu" → "main Menu"
   return `${target.brand} ${serviceName} ${target.channel} ${target.env}`;
+}
+
+/**
+ * Title for the publication entry shown in Blip's portal.
+ * "cardId" in config.json prefixes it: "[1064868] Deployed by automation"
+ */
+function buildPublicationTitle() {
+  const base = "Deployed by automation";
+  return cardId ? `[${cardId}] ${base}` : base;
+}
+
+/**
+ * Description for the publication entry: the source skill, plus the
+ * "commitMessage" from config.json when one is set.
+ */
+function buildPublicationDescription(srcName) {
+  const base = `[flow, globals and configs] from ${srcName}`;
+  return commitMessage ? `${base} [Commit] ${commitMessage}` : base;
 }
 
 // ─── Portal token helpers ─────────────────────────────────────────────────
@@ -944,8 +964,8 @@ async function step9_publishSkills(target, tReport) {
       author: authorName,
       publishedAt: new Date().toISOString(),
       index: lastInsertedIndex,
-      title: "Deployed by automation",
-      description: `[flow, globals and configs] from ${srcName}`,
+      title: buildPublicationTitle(),
+      description: buildPublicationDescription(srcName),
     });
 
     await sendCommand(source.contract, tgtAuthKey, {
@@ -1055,7 +1075,8 @@ function saveReport() {
   console.log("╔════════════════════════════════════════════════════════╗");
   console.log("║           Router Clone Script by Amanda Severo         ║");
   console.log("╚════════════════════════════════════════════════════════╝");
-  console.log(`\n  Source: ${source.shortName} (${source.brand})`);
+  console.log(`\n  BotFactory URL: ${BOTFACTORY_URL}`);
+  console.log(`  Source: ${source.shortName} (${source.brand})`);
   console.log(
     `  Targets (${targetList.length}): ${targetList
       .map((t) => `${t.shortName} (${t.brand})`)
